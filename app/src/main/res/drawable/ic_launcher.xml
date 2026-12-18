@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- dark background -->
+    <path
+        android:fillColor="#FF101418"
+        android:pathData="M0,0h48v48H0z" />
+    <!-- yellow vest -->
+    <path
+        android:fillColor="#FFFFD400"
+        android:pathData="M15,8 L21,12 L24,10.5 L27,12 L33,8 L37,14 L33,17 L33,40 L15,40 L15,17 L11,14 Z" />
+    <!-- vest stripe -->
+    <path
+        android:fillColor="#FF263238"
+        android:pathData="M22.4,12 h3.2 v28 h-3.2 z" />
+    <!-- red crosshair -->
+    <path
+        android:pathData="M24,24 m-7,0 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0"
+        android:strokeColor="#FFE53935"
+        android:strokeWidth="2.5" />
+    <path
+        android:fillColor="#FFE53935"
+        android:pathData="M24,24 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" />
+</vector>

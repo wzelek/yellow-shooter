@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vest_yellow">#FFFFD400</color>
+    <color name="vest_red">#FFE53935</color>
+    <color name="hud_dark">#FF101418</color>
+</resources>
