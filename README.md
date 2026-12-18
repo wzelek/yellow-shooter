@@ -56,6 +56,12 @@ g++ -std=c++17 -O2 -Iapp/src/main/cpp \
     -o /tmp/vest_test && /tmp/vest_test
 ```
 
+Testy jednostkowe logiki gry i protokołu sieci (JVM):
+
+```bash
+./gradlew test
+```
+
 ## Architektura
 
 | Plik | Rola |
@@ -103,6 +109,20 @@ strzał + detekcja kamizelki w celowniku (C++/JNI, tylko wycinek!)
 - To **nie jest sieć neuronowa** — HSV + blob wystarczy do kamizelek i jest
   rząd szybkości szybszy. Interfejs `detectVests()` pozwala podmienić
   algorytm na np. TFLite bez zmian w reszcie gry.
+
+## Grywalizacja
+
+- **Killstreaki** — seria zabójstw bez śmierci: DOUBLE KILL (2), TRIPLE KILL (3),
+  KILLING SPREE (5), RAMPAGE (7), UNSTOPPABLE (10+). Śmierć zeruje serię.
+- **Bonusy** — LONG RANGE (mały cel = daleki strzał, +1 pkt i więcej XP),
+  FIRST BLOOD (pierwsze zabójstwo meczu).
+- **Punkty vs zabójstwa** — do wygranej liczy się `score` (zabójstwa z bonusami),
+  a nie sama liczba fragów; baner końcowy pokazuje punktację.
+- **POZIOMY i rangi** — XP za zabójstwa (bonusy powiększają XP), poziomy
+  (500 XP/poziom) i tytuły: Rekrut → Celny → Strzelec → Weteran → Elita → Legenda.
+  Statystyki live (XP, zabójstwa, najlepsza seria) trzymane w SharedPreferences.
+- **Combo w treningu** — co 5. trafienie z rzędu bez pudła: +1 pkt i baner COMBO;
+  pasek statusu pokazuje combo i trafność.
 
 ## Znane ograniczenia
 

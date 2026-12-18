@@ -38,6 +38,7 @@ class HudView @JvmOverloads constructor(
         const val COLOR_SOFT_WHITE = 0x99FFFFFF.toInt()
         private const val FEED_LIFE_MS = 4600L
         private const val FLOAT_LIFE_MS = 1100L
+        private const val ANN_LIFE_MS = 1600L
     }
 
     // ---- state set by the activity ----
@@ -63,6 +64,10 @@ class HudView @JvmOverloads constructor(
 
     private val feed = ArrayDeque<FeedItem>()
     private val floats = ArrayList<FloatItem>()
+
+    private var annText: String? = null
+    private var annTs = 0L
+    private var annColor = COLOR_YELLOW
 
     // ---- practice targets ----
     data class PTarget(
@@ -136,6 +141,14 @@ class HudView @JvmOverloads constructor(
     fun floatText(text: String, color: Int) {
         floats.add(FloatItem(text, SystemClock.elapsedRealtime(), color))
         while (floats.size > 3) floats.removeAt(0)
+        invalidate()
+    }
+
+    /** Big center-screen announcement (DOUBLE KILL, FIRST BLOOD, ...). */
+    fun announce(text: String, color: Int = COLOR_YELLOW) {
+        annText = text
+        annTs = SystemClock.elapsedRealtime()
+        annColor = color
         invalidate()
     }
 
@@ -234,9 +247,30 @@ class HudView @JvmOverloads constructor(
         drawHitMarker(canvas)
         drawFeed(canvas, now)
         drawFloats(canvas, now)
+        drawAnnouncement(canvas, now)
         drawHints(canvas)
         drawDeathOverlay(canvas, now)
         drawMatchOver(canvas)
+    }
+
+    private fun drawAnnouncement(canvas: Canvas, now: Long) {
+        val t = annText ?: return
+        val age = now - annTs
+        if (age > ANN_LIFE_MS) {
+            annText = null
+            return
+        }
+        val alpha = when {
+            age < 150 -> (age / 150f * 255).toInt()
+            else -> {
+                val fade = ((ANN_LIFE_MS - age).toFloat() / (ANN_LIFE_MS * 0.35f)).coerceIn(0f, 1f)
+                (fade * 255).toInt()
+            }
+        }.coerceIn(0, 255)
+        val pop = 1f + 0.25f * max(0f, 1f - age / 200f)
+        textPaint.textSize = 42f * d * pop
+        textPaint.color = (alpha shl 24) or (annColor and 0xFFFFFF)
+        canvas.drawText(t, width / 2f, height * 0.30f, textPaint)
     }
 
     /** Practice mode may run without camera; pistol is drawn only over camera or in MP. */

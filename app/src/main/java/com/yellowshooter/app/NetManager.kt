@@ -11,42 +11,12 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 
 /**
- * Game messages. Transported over WebRTC data channels (see WebRtcMesh);
- * the UDP socket is only the discovery/signaling plane (HELLO, SDP chunks, BYE).
- */
-sealed class NetMsg {
-    data class Hello(val id: String, val name: String, val team: String) : NetMsg()
-    data class Roster(
-        val hostId: String,
-        val mode: String,
-        val targetScore: Int,
-        val entries: List<RosterEntry>,
-    ) : NetMsg()
-
-    data class Shot(val shooterId: String, val color: String, val areaFracX: Int, val ts: Long) : NetMsg()
-    data class Ack(val victimId: String, val shooterId: String, val ts: Long) : NetMsg()
-    data class KillReq(val killerId: String, val victimId: String, val ts: Long) : NetMsg()
-    data class Kill(val killerId: String, val victimId: String, val ts: Long) : NetMsg()
-    data class Respawn(val id: String) : NetMsg()
-    data class Restart(val by: String) : NetMsg()
-}
-
-data class RosterEntry(
-    val id: String,
-    val name: String,
-    val team: String,
-    val kills: Int,
-    val deaths: Int,
-    val alive: Boolean,
-)
-
-/**
  * Local multiplayer transport.
  *
  *  - UDP broadcast plane: discovery (HELLO), WebRTC signaling (chunked SDP),
  *    graceful leave (BYE). Port 4711.
  *  - WebRTC data channels (WebRtcMesh): ALL game traffic — ROSTER, SHOT, ACK,
- *    KILLREQ, KILL, RESPAWN, RESTART. DTLS-encrypted, NAT-ready by design.
+ *    KILLREQ, KILL, RESPAWN, RESTART (see [NetProtocol] for the wire format).
  *
  * Host election stays deterministic: lowest player id among live peers.
  * All listener callbacks are delivered on the main thread.
@@ -269,7 +239,7 @@ class NetManager(private val context: Context, val localId: String, var localNam
 
     private fun sendHello() {
         val team = localTeam?.let { if (it == VestColor.YELLOW) "Y" else "R" } ?: "-"
-        udpBroadcast("YS1|HELLO|$localId|${san(localName)}|$team")
+        udpBroadcast("YS1|HELLO|$localId|${NetProtocol.sanitize(localName)}|$team")
     }
 
     private fun sendSdpChunks(peerId: String, type: String, sdp: String) {
@@ -298,7 +268,7 @@ class NetManager(private val context: Context, val localId: String, var localNam
 
     private fun onMeshMessage(peerId: String, bytes: ByteArray) {
         val text = String(bytes, Charsets.US_ASCII)
-        val msg = parse(text) ?: return
+        val msg = NetProtocol.parse(text, localId) ?: return
         // liveness via the data plane too
         synchronized(peersLock) { peers[peerId]?.lastSeen = SystemClock.elapsedRealtime() }
         mainHandler.post { listener?.onNetMsg(msg, peerId) }
@@ -307,7 +277,7 @@ class NetManager(private val context: Context, val localId: String, var localNam
     // ------------------------------------------------------ WebRTC tx (game)
 
     fun broadcast(msg: NetMsg) {
-        mesh.sendToAll(serialize(msg).toByteArray(Charsets.US_ASCII))
+        mesh.sendToAll(NetProtocol.serialize(msg, localId).toByteArray(Charsets.US_ASCII))
     }
 
     fun currentHostId(): String? {
@@ -329,63 +299,6 @@ class NetManager(private val context: Context, val localId: String, var localNam
         if (host != lastHostId) {
             lastHostId = host
             mainHandler.post { listener?.onHostChanged(host) }
-        }
-    }
-
-    // -------------------------------------------------------- serialization
-
-    private fun san(s: String): String = s.replace(Regex("[|;,]"), "").take(16)
-
-    private fun serialize(msg: NetMsg): String = when (msg) {
-        is NetMsg.Hello -> "YS1|HELLO|$localId|${san(msg.name)}|${msg.team}"
-        is NetMsg.Roster -> buildString {
-            append("YS1|ROSTER|").append(localId).append('|')
-            append(msg.hostId).append('|').append(msg.mode).append('|').append(msg.targetScore)
-            for (e in msg.entries) {
-                append('|').append(e.id).append(',').append(san(e.name)).append(',')
-                    .append(e.team).append(',').append(e.kills).append(',')
-                    .append(e.deaths).append(',').append(if (e.alive) "1" else "0")
-            }
-        }
-        is NetMsg.Shot -> "YS1|SHOT|$localId|${msg.color}|${msg.areaFracX}|${msg.ts}"
-        is NetMsg.Ack -> "YS1|ACK|$localId|${msg.shooterId}|${msg.ts}"
-        is NetMsg.KillReq -> "YS1|KILLREQ|$localId|${msg.victimId}|${msg.ts}"
-        is NetMsg.Kill -> "YS1|KILL|${msg.killerId}|${msg.victimId}|${msg.ts}"
-        is NetMsg.Respawn -> "YS1|RESPAWN|$localId"
-        is NetMsg.Restart -> "YS1|RESTART|$localId"
-    }
-
-    private fun parse(text: String): NetMsg? {
-        val p = text.split("|")
-        if (p.size < 3 || p[0] != "YS1") return null
-        val sender = p[2]
-        if (sender == localId) return null
-        return when (p[1]) {
-            "HELLO" -> if (p.size >= 5) NetMsg.Hello(sender, p[3], p[4]) else null
-            "ROSTER" -> if (p.size >= 6) parseRoster(p) else null
-            "SHOT" -> if (p.size >= 6) {
-                NetMsg.Shot(sender, p[3], p[4].toIntOrNull() ?: 0, p[5].toLongOrNull() ?: 0)
-            } else null
-            "ACK" -> if (p.size >= 5) NetMsg.Ack(sender, p[3], p[4].toLongOrNull() ?: 0) else null
-            "KILLREQ" -> if (p.size >= 5) NetMsg.KillReq(sender, p[3], p[4].toLongOrNull() ?: 0) else null
-            "KILL" -> if (p.size >= 5) NetMsg.Kill(sender, p[3], p[4].toLongOrNull() ?: 0) else null
-            "RESPAWN" -> if (p.size >= 3) NetMsg.Respawn(sender) else null
-            "RESTART" -> if (p.size >= 3) NetMsg.Restart(sender) else null
-            else -> null
-        }
-    }
-
-    private fun parseRoster(p: List<String>): NetMsg.Roster? {
-        return try {
-            val entries = ArrayList<RosterEntry>()
-            for (i in 6 until p.size) {
-                val f = p[i].split(",")
-                if (f.size < 6) continue
-                entries.add(RosterEntry(f[0], f[1], f[2], f[3].toInt(), f[4].toInt(), f[5] == "1"))
-            }
-            NetMsg.Roster(p[3], p[4], p[5].toInt(), entries)
-        } catch (_: Exception) {
-            null
         }
     }
 }

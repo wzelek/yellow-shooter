@@ -42,6 +42,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private data class PendingShot(
         val color: VestColor,
         val fireTs: Long,
+        val areaFrac: Float,
         var victimId: String? = null,
     )
 
@@ -67,6 +68,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingShot: PendingShot? = null
     private val respawnRunnable = Runnable { doRespawn() }
+
+    // practice mode: combo + accuracy
+    private var practiceCombo = 0
+    private var practiceShots = 0
+    private var practiceHits = 0
 
     // motion trigger
     private var motionEnabled = false
@@ -221,6 +227,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         hud.clearDeath()
         mainHandler.removeCallbacks(respawnRunnable)
         pendingShot = null
+        practiceCombo = 0
+        practiceShots = 0
+        practiceHits = 0
         previewView.visibility = if (cameraStarted) View.VISIBLE else View.GONE
         refreshTopBar()
         ensureCamera()
@@ -294,7 +303,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             RosterEntry(
                 p.id, p.name,
                 p.team?.let { if (it == VestColor.YELLOW) "Y" else "R" } ?: "-",
-                p.kills, p.deaths, p.alive,
+                p.kills, p.score, p.deaths, p.alive,
             )
         }
         return NetMsg.Roster(localId, model.mode.netName(), model.targetScore, entries)
@@ -340,7 +349,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     "R" -> VestColor.RED
                     else -> null
                 },
-                e.kills, e.deaths, e.alive,
+                kills = e.kills,
+                score = e.score,
+                deaths = e.deaths,
+                alive = e.alive,
             )
         }
         model.players[localId]?.lastFireTs?.let { next[localId]?.lastFireTs = it }
@@ -369,55 +381,87 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ps.victimId = msg.victimId
         hud.showHitMarker()
         vibrate(40)
-        val req = NetMsg.KillReq(localId, msg.victimId, System.currentTimeMillis())
         if (model.hostId == localId) {
-            processKillReq(localId, msg.victimId, SystemClock.elapsedRealtime())
+            processKillReq(localId, msg.victimId, SystemClock.elapsedRealtime(), ps.areaFrac)
         } else {
             // host picks it up over its data channel (mesh broadcast)
-            net?.broadcast(req)
+            val areaX = (ps.areaFrac * 1000).toInt()
+            net?.broadcast(NetMsg.KillReq(localId, msg.victimId, System.currentTimeMillis(), areaX))
         }
     }
 
     /** Host side: validate and publish a kill. [nowMono] is the host's own monotonic clock. */
     private fun onKillReq(msg: NetMsg.KillReq) {
         if (model.hostId != localId) return
-        processKillReq(msg.killerId, msg.victimId, SystemClock.elapsedRealtime())
+        processKillReq(msg.killerId, msg.victimId, SystemClock.elapsedRealtime(), msg.areaFracX / 1000f)
     }
 
-    private fun processKillReq(killerId: String, victimId: String, nowMono: Long) {
+    private fun processKillReq(killerId: String, victimId: String, nowMono: Long, areaFrac: Float) {
         if (model.hostId != localId) return
         if (model.validateKill(killerId, victimId, nowMono) != null) return
-        model.applyKill(killerId, victimId, nowMono)
-        net?.broadcast(NetMsg.Kill(killerId, victimId, System.currentTimeMillis()))
-        onKillApplied(killerId, victimId)
+        val res = model.applyKill(killerId, victimId, nowMono, areaFrac)
+        net?.broadcast(NetMsg.Kill(killerId, victimId, System.currentTimeMillis(), (areaFrac * 1000).toInt()))
+        if (res != null) onKillApplied(killerId, victimId, res)
     }
 
     private fun onKill(msg: NetMsg.Kill) {
         val v = model.players[msg.victimId] ?: return
-        if (v.alive) {
-            model.applyKill(msg.killerId, msg.victimId, SystemClock.elapsedRealtime())
-        }
-        onKillApplied(msg.killerId, msg.victimId)
+        if (!v.alive) return // duplicate delivery
+        val res = model.applyKill(msg.killerId, msg.victimId, SystemClock.elapsedRealtime(), msg.areaFracX / 1000f)
+        if (res != null) onKillApplied(msg.killerId, msg.victimId, res)
     }
 
-    private fun onKillApplied(killerId: String, victimId: String) {
+    private fun onKillApplied(killerId: String, victimId: String, res: KillResult?) {
         val killerName = model.players[killerId]?.name ?: "?"
         val victimName = model.players[victimId]?.name ?: "?"
         val now = SystemClock.elapsedRealtime()
+        if (res?.firstBlood == true) {
+            hud.addFeed("FIRST BLOOD — $killerName", HudView.COLOR_YELLOW)
+            if (killerId == localId) hud.announce("FIRST BLOOD")
+        }
         when {
             victimId == localId -> {
+                recordLifetimeDeath()
                 hud.setDeath(killerName, now + RESPAWN_MS)
                 vibrate(250)
                 mainHandler.removeCallbacks(respawnRunnable)
                 mainHandler.postDelayed(respawnRunnable, RESPAWN_MS)
             }
             killerId == localId -> {
-                hud.addFeed("Zabiłeś $victimName", HudView.COLOR_GREEN)
-                hud.floatText("+1", HudView.COLOR_GREEN)
+                val points = res?.points ?: 1
+                hud.addFeed("Zabiłeś $victimName +$points pkt", HudView.COLOR_GREEN)
+                hud.floatText(
+                    if (res?.bonus == KillBonus.LONG_RANGE) "+$points LONG RANGE!" else "+$points",
+                    HudView.COLOR_GREEN,
+                )
+                if (res != null) {
+                    recordLifetimeKill(res)
+                    res.streakAnnouncement?.let { ann ->
+                        hud.announce(ann)
+                        vibrate(90)
+                    }
+                }
             }
             else -> hud.addFeed("$killerName zabił $victimName", HudView.COLOR_SOFT_WHITE)
         }
         refreshTopBar()
+        if (model.matchOver) {
+            hud.floatText(matchOverBanner() ?: "KONIEC MECZU", HudView.COLOR_YELLOW)
+        }
+    }
+
+    private fun recordLifetimeKill(res: KillResult) {
+        prefs.edit()
+            .putInt("xpTotal", prefs.getInt("xpTotal", 0) + res.xp)
+            .putInt("totalKills", prefs.getInt("totalKills", 0) + 1)
+            .putInt("bestStreakEver", maxOf(prefs.getInt("bestStreakEver", 0), res.streak))
+            .apply()
+    }
+
+    private fun recordLifetimeDeath() {
+        prefs.edit()
+            .putInt("totalDeaths", prefs.getInt("totalDeaths", 0) + 1)
+            .apply()
     }
 
     private fun doRespawn() {
@@ -452,7 +496,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             hud.floatText("TO PRZYJACIEL!", HudView.COLOR_RED)
             return
         }
-        pendingShot = PendingShot(hit.color, now)
+        pendingShot = PendingShot(hit.color, now, hit.areaFrac)
         // wire timestamps use the wall clock: elapsedRealtime differs per device
         net?.broadcast(NetMsg.Shot(localId, hit.color.name, (hit.areaFrac * 1000).toInt(), System.currentTimeMillis()))
         mainHandler.postDelayed({
@@ -469,6 +513,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (model.matchOver) return
         if (now - me.lastFireTs < 300) return
         me.lastFireTs = now
+        practiceShots++
         hud.triggerShot()
         vibrate(25)
 
@@ -476,11 +521,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val target = hud.targetAt(c.x, c.y)
         if (target != null) {
             if (target.color == VestColor.YELLOW) {
+                practiceHits++
+                practiceCombo++
+                var points = 1
+                if (practiceCombo % 5 == 0) {
+                    points++ // combo bonus every 5th hit
+                    hud.announce("COMBO x$practiceCombo!")
+                }
                 me.kills++
-                hud.addFeed("Cel zestrzelony +1", HudView.COLOR_GREEN)
-                hud.floatText("+1", HudView.COLOR_GREEN)
+                me.score += points
+                hud.addFeed("Cel zestrzelony +$points (combo x$practiceCombo)", HudView.COLOR_GREEN)
+                hud.floatText("+$points", HudView.COLOR_GREEN)
             } else {
+                practiceCombo = 0
                 me.kills = max(0, me.kills - 1)
+                me.score = max(0, me.score - 1)
                 hud.addFeed("To sojusznik! -1", HudView.COLOR_RED)
                 hud.floatText("-1", HudView.COLOR_RED)
             }
@@ -488,14 +543,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             val hit = detector.hitWithin(CV_HIT_WINDOW_MS, now)
             if (hit != null) {
+                practiceHits++
+                practiceCombo++
                 me.kills++
-                hud.addFeed("Kamizelka wykryta w kamerze! +1", HudView.COLOR_GREEN)
+                me.score++
+                hud.addFeed("Kamizelka w kamerze! +1 (combo x$practiceCombo)", HudView.COLOR_GREEN)
                 hud.floatText("+1", HudView.COLOR_GREEN)
+                if (practiceCombo % 5 == 0) hud.announce("COMBO x$practiceCombo!")
             } else {
+                practiceCombo = 0
                 hud.floatText("PUDŁO", HudView.COLOR_SOFT_WHITE)
             }
         }
-        if (me.kills >= model.targetScore) model.matchOver = true
+        if (me.score >= model.targetScore) model.matchOver = true
         refreshTopBar()
     }
 
@@ -504,13 +564,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun matchOverBanner(): String? {
         if (!model.matchOver) return null
         return if (model.mode == GameMode.TEAM) {
-            val y = model.teamKills(VestColor.YELLOW)
-            val r = model.teamKills(VestColor.RED)
+            val y = model.teamScore(VestColor.YELLOW)
+            val r = model.teamScore(VestColor.RED)
             val winner = if (y >= r) "ŻÓŁCI" else "CZERWONI"
             "KONIEC MECZU — wygrywają $winner ($y:$r)"
         } else {
             val top = model.leaderboard().firstOrNull() ?: return "KONIEC MECZU"
-            "KONIEC MECZU — wygrywa ${top.name} (${top.kills})"
+            "KONIEC MECZU — wygrywa ${top.name} (${top.score} pkt)"
         }
     }
 
@@ -521,18 +581,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             GameMode.PRACTICE -> "TRENING"
         }
         val me = model.local()
+        val level = Ranks.levelForXp(prefs.getInt("xpTotal", 0))
+        val rank = "${Ranks.titleForLevel(level)} Lv.$level"
         scoreText.text = when (model.mode) {
             GameMode.TEAM -> {
-                val y = model.teamKills(VestColor.YELLOW)
-                val r = model.teamKills(VestColor.RED)
+                val y = model.teamScore(VestColor.YELLOW)
+                val r = model.teamScore(VestColor.RED)
                 "ŻÓŁCI $y : $r CZERWONI · cel: ${model.targetScore}"
+            }
+            GameMode.PRACTICE -> {
+                val acc = if (practiceShots > 0) (practiceHits * 100 / practiceShots) else 0
+                "Punkty ${me?.score ?: 0} · Combo x$practiceCombo · Trafniość $acc% · cel: ${model.targetScore}"
             }
             else -> {
                 val top = model.leaderboard().firstOrNull()
                 if (me != null && top != null && top.id == me.id) {
-                    "Ty $me.kills — prowadzisz! · cel: ${model.targetScore}"
+                    "Ty ${me.score} pkt · $rank — prowadzisz! · cel: ${model.targetScore}"
                 } else {
-                    "Ty ${me?.kills ?: 0} · lider: ${top?.name ?: "-"} ${top?.kills ?: 0} · cel: ${model.targetScore}"
+                    "Ty ${me?.score ?: 0} pkt · $rank · lider: ${top?.name ?: "-"} ${top?.score ?: 0} · cel: ${model.targetScore}"
                 }
             }
         }
@@ -583,7 +649,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
             sb.append(dot).append(p.name)
             if (p.id == localId) sb.append(" (Ty)")
+            sb.append("  ·  ").append(p.score).append(" pkt")
             sb.append("  ·  ").append(p.kills).append(" zab. / ").append(p.deaths).append(" śm.")
+            if (p.streak >= 2) sb.append("  ·  seria x${p.streak}")
             if (!p.alive) sb.append("  ·  eliminacja")
             sb.append('\n')
         }
