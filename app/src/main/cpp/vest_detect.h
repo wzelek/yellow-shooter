@@ -1,8 +1,9 @@
 // Pure C++17 vest detector — no Android dependencies, host-testable.
 //
 // Segments yellow/red "safety vest" colors from a YUV_420_888 crop using
-// HSV thresholding + largest-blob finding. Designed to run on a small
-// reticle-sized crop (a few dozen px) at 30+ fps on mobile CPUs.
+// HSV thresholding + connected-component finding. Designed to run on a
+// small reticle-sized crop (a few dozen px) at 30+ fps on mobile CPUs,
+// and on full frames at a lower rate for the ally radar.
 #pragma once
 
 #include <cstdint>
@@ -47,11 +48,25 @@ struct DetectResult {
     int redTotal = 0;         // total red samples (debug/tuning)
 };
 
+// One detected vest blob (for multi-target scanning, e.g. the ally radar).
+struct VestBlob {
+    int color = 0;            // 1 = yellow, 2 = red
+    int areaPx = 0;           // area in sampled pixels
+    float cxN = 0.f;          // centroid x, normalized 0..1 within crop
+    float cyN = 0.f;          // centroid y, normalized 0..1 within crop
+};
+
 // Planes must cover the crop: y needs cropH rows of >= cropW bytes,
 // u/v need (cropH+1)/2 rows of >= ceil(cropW/2)*pixelStride bytes.
 // cropW/cropH should be even for correct chroma alignment.
 DetectResult detectVests(const PlaneView& y, const PlaneView& u, const PlaneView& v,
                          int cropW, int cropH,
                          const DetectParams& params = DetectParams());
+
+// All vest blobs (both colors), sorted by area descending, capped at
+// maxBlobs. Only blobs >= the noise threshold are returned.
+std::vector<VestBlob> detectVestBlobs(const PlaneView& y, const PlaneView& u, const PlaneView& v,
+                                      int cropW, int cropH, int maxBlobs,
+                                      const DetectParams& params = DetectParams());
 
 }  // namespace ys

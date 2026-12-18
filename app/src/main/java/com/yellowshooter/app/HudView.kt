@@ -44,6 +44,7 @@ class HudView @JvmOverloads constructor(
     // ---- state set by the activity ----
     var detector: VestDetector? = null
     var practiceMode = false
+    var radarEnabled = false
     var onFireRequested: (() -> Unit)? = null
     var matchOverProvider: (() -> String?)? = null
 
@@ -104,6 +105,7 @@ class HudView @JvmOverloads constructor(
     private val pistolAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_YELLOW }
     private val flashPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val gripPath = Path()
+    private val arrowPath = Path()
     private val tmpRect = RectF()
     private val dashEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
 
@@ -247,10 +249,67 @@ class HudView @JvmOverloads constructor(
         drawHitMarker(canvas)
         drawFeed(canvas, now)
         drawFloats(canvas, now)
+        drawRadar(canvas)
         drawAnnouncement(canvas, now)
         drawHints(canvas)
         drawDeathOverlay(canvas, now)
         drawMatchOver(canvas)
+    }
+
+    /** Ally radar (team mode): bottom-left, up = current aim direction. */
+    private fun drawRadar(canvas: Canvas) {
+        if (!radarEnabled) return
+        val r = min(width, height) * 0.13f
+        if (r <= 0f) return
+        val cx = 20f + r
+        val cy = height - 30f - r
+
+        // background + rings
+        paint.pathEffect = null
+        paint.style = Paint.Style.FILL
+        paint.color = 0x88101418.toInt()
+        canvas.drawCircle(cx, cy, r, paint)
+        strokePaint.color = 0x55FFFFFF
+        strokePaint.strokeWidth = 2f
+        canvas.drawCircle(cx, cy, r, strokePaint)
+        canvas.drawCircle(cx, cy, r * 0.5f, strokePaint)
+
+        // view cone (up = where the camera aims)
+        val halfFovDeg = Math.toDegrees((RadarMath.DEFAULT_H_FOV_RAD / 2f).toDouble()).toFloat()
+        paint.color = 0x22FFFFFF
+        canvas.drawArc(cx - r, cy - r, cx + r, cy + r, -90f - halfFovDeg, 2f * halfFovDeg, true, paint)
+
+        // player arrow
+        paint.color = COLOR_GREEN
+        arrowPath.reset()
+        arrowPath.moveTo(cx, cy - 9f)
+        arrowPath.lineTo(cx + 7f, cy + 8f)
+        arrowPath.lineTo(cx - 7f, cy + 8f)
+        arrowPath.close()
+        canvas.drawPath(arrowPath, paint)
+
+        // ally contacts
+        val contacts = detector?.allySnapshot ?: emptyList()
+        val maxR = r - 10f
+        for (c in contacts) {
+            val frac = (c.distanceM / RadarMath.MAX_RANGE_M).coerceIn(0f, 1f)
+            val rr = frac * maxR
+            val x = cx + sin(c.bearingRad) * rr
+            val y = cy - cos(c.bearingRad) * rr
+            paint.color = COLOR_RED
+            canvas.drawCircle(x, y, 6.5f, paint)
+            strokePaint.color = 0x88FF8A80.toInt()
+            strokePaint.strokeWidth = 2f
+            canvas.drawCircle(x, y, 10f, strokePaint)
+        }
+
+        // label
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 12f * d
+        textPaint.color = 0xCCFFFFFF.toInt()
+        val label = if (contacts.isEmpty()) "RADAR: BRAK KONTAKTU"
+        else "RADAR: ${contacts.size} SOJUSZNICZNYCH"
+        canvas.drawText(label, cx, cy + r + 16f * d, textPaint)
     }
 
     private fun drawAnnouncement(canvas: Canvas, now: Long) {

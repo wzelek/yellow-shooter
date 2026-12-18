@@ -20,6 +20,7 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -34,11 +35,17 @@ class CameraController(
     private val reticleRadiusScreen: () -> Float,
     private val reticleCenterScreen: () -> PointF,
     private val screenSize: () -> Pair<Int, Int>,
+    private val wideScanEnabled: () -> Boolean,
+    private val allyColorProvider: () -> VestColor?,
 ) {
     companion object {
         private const val TAG = "CameraController"
         private const val ANALYSIS_W = 640
         private const val ANALYSIS_H = 480
+        private const val WIDE_SCAN_EVERY = 5      // wide ally scan runs at ~1/5 of frame rate
+        private const val MAX_WIDE_BLOBS = 6
+        private const val WIDE_MIN_BLOB_FRAC = 3   // per 1000 of sampled pixels (noise floor)
+        private const val CONTACT_EXPIRE_MS = 2500L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -48,6 +55,11 @@ class CameraController(
     private var displayRotCache = 0
     private var displayRotCacheTs = 0L
     private var sensorRotCache = -1
+
+    // ally radar state (analyzer thread only)
+    private var frameCounter = 0
+    private var nextContactId = 1
+    private val contacts = ArrayList<VestDetector.AllyContact>()
 
     /**
      * Rotation that must be applied to the sensor frame to view it upright
@@ -170,27 +182,79 @@ class CameraController(
         cx = cx.coerceIn(0, iw - cw)
         cy = cy.coerceIn(0, ih - ch)
 
-        val raw = detector.packAndDetect(image, cx, cy, cw, ch) ?: return
+        val raw = detector.packAndDetect(image, cx, cy, cw, ch)
         val ts = SystemClock.elapsedRealtime()
         detector.lastFrameTs = ts
-        if (raw.hitFlag == 0) return
-        val color = VestColor.fromFlag(raw.hitFlag) ?: return
-
-        // centroid: sensor -> display frame -> screen
-        val sxSensor = cx + raw.cxN * cw
-        val sySensor = cy + raw.cyN * ch
-        val cfx: Float
-        val cfy: Float
-        when (rEff) {
-            0 -> { cfx = sxSensor; cfy = sySensor }
-            90 -> { cfx = ih - sySensor; cfy = sxSensor }
-            180 -> { cfx = iw - sxSensor; cfy = ih - sySensor }
-            else -> { cfx = sySensor; cfy = iw - sxSensor }
+        if (raw != null && raw.hitFlag != 0) {
+            val color = VestColor.fromFlag(raw.hitFlag)
+            if (color != null) {
+                // centroid: sensor -> display frame -> screen
+                val sxSensor = cx + raw.cxN * cw
+                val sySensor = cy + raw.cyN * ch
+                val cfx: Float
+                val cfy: Float
+                when (rEff) {
+                    0 -> { cfx = sxSensor; cfy = sySensor }
+                    90 -> { cfx = ih - sySensor; cfy = sxSensor }
+                    180 -> { cfx = iw - sxSensor; cfy = ih - sySensor }
+                    else -> { cfx = sySensor; cfy = iw - sxSensor }
+                }
+                val px = sw / 2f + (cfx - dispW / 2f) * scale
+                val py = sh / 2f + (cfy - dispH / 2f) * scale
+                detector.submit(VestDetector.Hit(ts, color, raw.blobPx, raw.areaFrac, px, py))
+            }
         }
-        val px = sw / 2f + (cfx - dispW / 2f) * scale
-        val py = sh / 2f + (cfy - dispH / 2f) * scale
 
-        detector.submit(VestDetector.Hit(ts, color, raw.blobPx, raw.areaFrac, px, py))
+        // wide ally scan at a lower rate (full frame, coarse grid)
+        if (wideScanEnabled() && frameCounter++ % WIDE_SCAN_EVERY == 0) {
+            wideScan(image, ts)
+        }
+    }
+
+    /**
+     * Scans the full frame for ally vests (team mode), tracks contacts in the
+     * camera frame (bearing + rough distance from blob area) and publishes an
+     * immutable snapshot for the HUD radar.
+     */
+    private fun wideScan(image: ImageProxy, ts: Long) {
+        val ally = allyColorProvider() ?: return
+        val iw = image.width
+        val ih = image.height
+        if (iw < 64 || ih < 64 || iw % 2 != 0 || ih % 2 != 0) return
+        val blobs = detector.detectBlobs(image, 0, 0, iw, ih, MAX_WIDE_BLOBS, WIDE_MIN_BLOB_FRAC)
+
+        contacts.removeAll { ts - it.lastSeenTs > CONTACT_EXPIRE_MS }
+        val step = maxOf(1, maxOf(iw, ih) / 80) // must mirror the native grid step
+        for (b in blobs) {
+            if (b.color != ally) continue
+            val bearing = RadarMath.bearingFromNormX(b.cxN)
+            val dist = RadarMath.distanceMeters(b.areaPx, step, iw)
+            if (dist == Float.MAX_VALUE || dist > RadarMath.MAX_RANGE_M) continue
+
+            var best: VestDetector.AllyContact? = null
+            var bestScore = Float.MAX_VALUE
+            for (c in contacts) {
+                val db = abs(RadarMath.angleDiff(c.bearingRad, bearing))
+                val dd = abs(c.distanceM - dist)
+                if (db < 0.5f && dd < 2.5f) {
+                    val s = db + dd / 4f
+                    if (s < bestScore) {
+                        bestScore = s
+                        best = c
+                    }
+                }
+            }
+            if (best != null) {
+                best.bearingRad += RadarMath.angleDiff(bearing, best.bearingRad) * 0.4f
+                best.distanceM += (dist - best.distanceM) * 0.4f
+                best.lastSeenTs = ts
+            } else {
+                contacts.add(VestDetector.AllyContact(nextContactId++, bearing, dist, ts))
+            }
+        }
+        detector.allySnapshot = contacts.map {
+            VestDetector.AllyContact(it.id, it.bearingRad, it.distanceM, it.lastSeenTs)
+        }
     }
 
     private fun displayRotationDeg(): Int {

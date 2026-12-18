@@ -124,6 +124,20 @@ strzał + detekcja kamizelki w celowniku (C++/JNI, tylko wycinek!)
 - **Combo w treningu** — co 5. trafienie z rzędu bez pudła: +1 pkt i baner COMBO;
   pasek statusu pokazuje combo i trafność.
 
+## Radar sojuszników
+
+W trybie **Drużyny** kamera dodatkowo skanuje cały kadr (rzadziej niż celownik,
+niską rozdzielczością — siatka ≤80 px) w poszukiwaniu **czerwonych kamizelek
+sojuszników**. Każdy wykryty kontakt (kierunek + szacowany dystans z wielkości
+bloba, model pinhole przy założonej szerokości kamizelki 0,5 m) trafia na
+**radar w lewym dolnym rogu**: strzałka = Ty (góra = kierunek celowania),
+czerwone kropki = sojusznicy, łuk = stożek widzenia.
+
+- Śledzenie kontaktów z EMA i wygaśnięciem po 2,5 s bez wykrycia.
+- Zasięg radaru: ~12 m (powyżej — blob za mały, by go różnić od szumu).
+- Przełącznik w menu (domyślnie WŁ; działa tylko w trybie Drużyny).
+- Matematyka (kierunek/dystans) w czystym obiekcie `RadarMath` — testy JVM.
+
 ## Znane ograniczenia
 
 - Brak autorytatywnego serwera — sieć LAN opiera się na zaufaniu

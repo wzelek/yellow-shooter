@@ -81,6 +81,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var motionBaseline = 0f
     private var lastMotionFire = 0L
 
+    // ally radar (team mode)
+    private var radarEnabled = true
+
     private val cameraPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) startCamera()
@@ -115,6 +118,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         model = GameModel(localId) // placeholder until a session begins
         motionEnabled = prefs.getBoolean("motion", false)
+        radarEnabled = prefs.getBoolean("radar", true)
 
         val savedName = prefs.getString("name", null)
         if (savedName.isNullOrBlank()) {
@@ -230,6 +234,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         practiceCombo = 0
         practiceShots = 0
         practiceHits = 0
+        updateRadarVisibility()
         previewView.visibility = if (cameraStarted) View.VISIBLE else View.GONE
         refreshTopBar()
         ensureCamera()
@@ -254,6 +259,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             reticleRadiusScreen = { hud.reticleRadiusPx() },
             reticleCenterScreen = { hud.reticleCenterScreen() },
             screenSize = { hud.width to hud.height },
+            wideScanEnabled = { radarEnabled && model.mode == GameMode.TEAM },
+            allyColorProvider = { if (model.mode == GameMode.TEAM) VestColor.RED else null },
         )
         cameraCtl = ctl
         ctl.start(this, previewView) { err ->
@@ -360,6 +367,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         model.players.putAll(next)
         model.ensureLocal(net?.localName ?: "Gracz")
         model.local()?.let { net?.localTeam = it.team }
+        updateRadarVisibility()
         refreshTopBar()
     }
 
@@ -611,6 +619,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val opts = ArrayList<String>()
         opts.add("Tablica wyników")
         opts.add("Strzelanie ruchem (shake): ${if (motionEnabled) "WŁ" else "WYŁ"}")
+        opts.add("Radar sojuszników: ${if (radarEnabled) "WŁ" else "WYŁ"}")
         if (isHost && mp) opts.add("Restart meczu")
         if (isHost && mp) {
             opts.add("Tryb: ${if (model.mode == GameMode.TEAM) "Drużyny (przełącz na DM)" else "Deathmatch (przełącz na Drużyny)"}")
@@ -620,11 +629,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         AlertDialog.Builder(this)
             .setTitle("Menu")
             .setItems(opts.toTypedArray()) { _, which ->
-                when (opts[which]) {
-                    "Tablica wyników" -> showScoreboard()
-                    opts[1] -> {
+                when {
+                    which == 0 -> showScoreboard()
+                    which == 1 -> {
                         setMotionEnabled(!motionEnabled)
                         toast("Strzelanie ruchem: ${if (motionEnabled) "WŁĄCZONE (gwałtowny ruch telefonem)" else "wyłączone"}")
+                    }
+                    which == 2 -> {
+                        radarEnabled = !radarEnabled
+                        prefs.edit().putBoolean("radar", radarEnabled).apply()
+                        updateRadarVisibility()
+                        if (model.mode != GameMode.TEAM) {
+                            toast("Radar sojuszników działa w trybie Drużyny")
+                        }
                     }
                     else -> {
                         val label = opts[which]
@@ -637,6 +654,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             }
             .show()
+    }
+
+    private fun updateRadarVisibility() {
+        hud.radarEnabled = radarEnabled && model.mode == GameMode.TEAM
     }
 
     private fun showScoreboard() {
@@ -686,6 +707,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         mainHandler.removeCallbacks(respawnRunnable)
         net?.broadcast(NetMsg.Restart(localId))
         buildRosterMsg()?.let { net?.broadcast(it) }
+        updateRadarVisibility()
         refreshTopBar()
     }
 

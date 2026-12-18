@@ -216,6 +216,75 @@ void testDownscaledBigCrop() {
     CHECK(std::fabs(r.cy - 0.416f) < 0.12f, "downscaled centroid y");
 }
 
+void testMultipleBlobs() {
+    Rect vest1{100, 100, 60, 60, 255, 220, 0};
+    Rect vest2{400, 200, 60, 60, 255, 220, 0};
+    Rect ally{250, 300, 50, 50, 220, 30, 40};
+    Frame f = makeFrame(640, 480, 120, 120, 120, {vest1, vest2, ally});
+    Packed p = packCrop(f, 0, 0, 640, 480, true);
+    ys::PlaneView yp{p.y.data(), p.yStride, 1};
+    ys::PlaneView up{p.u.data(), p.uStride, p.uPs};
+    ys::PlaneView vp{p.v.data(), p.vStride, p.vPs};
+    ys::DetectParams params;
+    params.minBlobFracX1000 = 3;
+    auto blobs = ys::detectVestBlobs(yp, up, vp, 640, 480, 6, params);
+    CHECK(blobs.size() == 3, "three blobs found (2 yellow + 1 red)");
+    int yellow = 0, red = 0;
+    for (const auto& b : blobs) {
+        if (b.color == 1) ++yellow;
+        else if (b.color == 2) ++red;
+    }
+    CHECK(yellow == 2, "two yellow blobs");
+    CHECK(red == 1, "one red blob");
+    if (blobs.size() >= 3) {
+        CHECK(blobs[0].areaPx >= blobs[1].areaPx && blobs[1].areaPx >= blobs[2].areaPx,
+              "blobs sorted by area desc");
+        // vest1 center (130,130) -> normalized ~(0.203, 0.271)
+        bool foundVest1 = false;
+        for (const auto& b : blobs) {
+            if (b.color == 1 && std::fabs(b.cxN - 0.203f) < 0.06f && std::fabs(b.cyN - 0.271f) < 0.06f) {
+                foundVest1 = true;
+            }
+        }
+        CHECK(foundVest1, "vest1 centroid location");
+    }
+}
+
+void testBlobNoiseRejected() {
+    Frame f = makeFrame(640, 480, 120, 120, 120, {});
+    int yy, uu, vv;
+    rgbToYuv(255, 220, 0, yy, uu, vv);
+    f.y[100 * f.w + 100] = (uint8_t)yy;
+    f.y[200 * f.w + 300] = (uint8_t)yy;
+    f.y[150 * f.w + 500] = (uint8_t)yy;
+    Packed p = packCrop(f, 0, 0, 640, 480, true);
+    ys::PlaneView yp{p.y.data(), p.yStride, 1};
+    ys::PlaneView up{p.u.data(), p.uStride, p.uPs};
+    ys::PlaneView vp{p.v.data(), p.vStride, p.vPs};
+    ys::DetectParams params;
+    params.minBlobFracX1000 = 3;
+    auto blobs = ys::detectVestBlobs(yp, up, vp, 640, 480, 6, params);
+    CHECK(blobs.empty(), "isolated noise pixels produce no blobs");
+}
+
+void testBlobMaxCap() {
+    std::vector<Rect> rects;
+    for (int i = 0; i < 5; ++i) {
+        rects.push_back(Rect{40 + i * 110, 100, 50, 50, 255, 220, 0});
+    }
+    Frame f = makeFrame(640, 480, 120, 120, 120, rects);
+    Packed p = packCrop(f, 0, 0, 640, 480, true);
+    ys::PlaneView yp{p.y.data(), p.yStride, 1};
+    ys::PlaneView up{p.u.data(), p.uStride, p.uPs};
+    ys::PlaneView vp{p.v.data(), p.vStride, p.vPs};
+    ys::DetectParams params;
+    params.minBlobFracX1000 = 2;
+    auto all = ys::detectVestBlobs(yp, up, vp, 640, 480, 10, params);
+    CHECK(all.size() == 5, "five vests found");
+    auto capped = ys::detectVestBlobs(yp, up, vp, 640, 480, 3, params);
+    CHECK(capped.size() == 3, "maxBlobs cap respected");
+}
+
 void testPerf() {
     Frame f = makeFrame(640, 480, 120, 120, 120, {kYellowVest});
     Packed p = packCrop(f, 170, 120, 200, 160, true);
@@ -248,6 +317,9 @@ int main() {
     testCornerCrop();
     testTooDark();
     testDownscaledBigCrop();
+    testMultipleBlobs();
+    testBlobNoiseRejected();
+    testBlobMaxCap();
     testPerf();
     if (g_failures == 0) {
         std::printf("ALL TESTS PASSED\n");
